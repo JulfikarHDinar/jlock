@@ -46,6 +46,8 @@ class LockOverlayManager(
 
     /** Set by the service: a reliable HOME via performGlobalAction. */
     var onBack: (() -> Unit)? = null
+    /** Set by the service: look again at what is in front (the app's new screen may have been seen before the prompt it closed). */
+    var onPromptLost: (() -> Unit)? = null
     /** Set by the accessibility engine: false while stepping the lock aside could show a floating window of the app. */
     var canStepAside: () -> Boolean = { true }
     private var promptOnConfirm = false // accessibility: open the fingerprint prompt once the app's screen is confirmed
@@ -74,6 +76,8 @@ class LockOverlayManager(
     private var bioInFlight = false
     private var promptCovered = false // the try under way has its prompt screen up (it covers the app)
     private var promptAt = 0L         // when the try under way was started (uptime)
+    private var promptLost = false    // Android closed the last prompt, not the user: open it again (see promptAgain)
+    private var promptsByItself = 0   // prompts opened without a tap, in a row (see mayPrompt)
 
     val currentPackage: String? get() = if (added) shownFor else null
     val coversFloating: Boolean get() = added && floating
@@ -315,9 +319,9 @@ class LockOverlayManager(
             // Accessibility: only once the app's own screen is confirmed full-screen (confirmFullScreen) — it may turn out
             // to be in a chat bubble, which stepping aside for the prompt would show.
             promptOnConfirm = false
-            if (!already) { screenConfirmed = !isAccessibility; stepAsideLater = false; promptRefused = false }
+            if (!already) { screenConfirmed = !isAccessibility; stepAsideLater = false; promptRefused = false; promptLost = false }
             if (!already && !floatingWin && c.currentMethod == LockStore.FINGERPRINT) {
-                if (isAccessibility) promptOnConfirm = true else handler.post { if (added && shownFor == pkg && !floating) launchBiometric(pkg) }
+                if (isAccessibility) promptOnConfirm = true else handler.post { if (added && shownFor == pkg && !floating && mayPrompt()) launchBiometric(pkg) }
             }
         } catch (t: Throwable) {
             forceRemove()
@@ -338,17 +342,39 @@ class LockOverlayManager(
         }
         screenConfirmed = true
         if (stepAsideLater && bioInFlight) { stepAsideLater = false; if (canStepAside()) stepAside() else noFingerprintHere() }
-        if (!promptOnConfirm || !added) return
+        if (!added) return
+        if (!promptOnConfirm) { promptAgain(pkg, newScreen = false); return }
         promptOnConfirm = false
-        if (content?.currentMethod == LockStore.FINGERPRINT) launchBiometric(pkg)
+        if (content?.currentMethod == LockStore.FINGERPRINT && mayPrompt()) launchBiometric(pkg)
+    }
+
+    /**
+     * [pkg] is in front with its lock up. If its fingerprint prompt was lost, open it again: most apps bring up a second
+     * screen as they start (after a splash screen), and Android closes a prompt when another screen comes up over it.
+     * [newScreen]: one came up just now, so a prompt screen still on its way is under it and would never show.
+     */
+    fun promptAgain(pkg: String, newScreen: Boolean) {
+        if (!added || shownFor != pkg || floating || content?.currentMethod != LockStore.FINGERPRINT) return
+        val buried = newScreen && bioInFlight && !promptCovered
+        if (!promptLost && !buried || !mayPrompt()) return
+        bioInFlight = false
+        launchBiometric(pkg)
+    }
+
+    /** At most a few prompts in a row open by themselves: an app that keeps bringing its own screen back over the prompt
+     *  would otherwise fight it for ever. A tap on the fingerprint always opens one. */
+    private fun mayPrompt(): Boolean {
+        if (SystemClock.uptimeMillis() - promptAt > 5_000) promptsByItself = 0
+        return ++promptsByItself <= 6
     }
 
     private fun launchBiometric(pkg: String, retry: Boolean = false) {
         // A try whose prompt screen still hasn't come up was lost (see the time-out below): a tap starts a new one now.
         if (bioInFlight && (promptCovered || SystemClock.uptimeMillis() - promptAt < 700)) return
-        if (bioInFlight) endPrompt()
         val cb = currentOnUnlock ?: return
         bioInFlight = true
+        stepAsideLater = false
+        promptLost = false
         promptCovered = false
         promptAt = SystemClock.uptimeMillis()
         val gen = ++BiometricProxyActivity.gen
@@ -371,20 +397,27 @@ class LockOverlayManager(
                 }, 600)
             }
         }
-        BiometricProxyActivity.pending = { ok ->
+        BiometricProxyActivity.uncovered = { coverAgain() }
+        BiometricProxyActivity.pending = { result ->
             bioInFlight = false
-            if (ok == true) {
+            if (result == BiometricAuth.Result.OK) {
                 if (floating) LockStore.keepThroughNextHome(pkg) // its chat bubble closed for the prompt
                 handler.post { cb() }
-            } else restoreAfterPrompt(otherMethod = ok == null)
+            } else {
+                promptLost = result == BiometricAuth.Result.LOST // opened again once the engine sees the app in front
+                restoreAfterPrompt(otherMethod = result == BiometricAuth.Result.OTHER_METHOD)
+                if (promptLost) {
+                    onPromptLost?.invoke()
+                    // Nothing came up over it: the sensor was busy, as right after unlocking the phone.
+                    handler.postDelayed({ if (promptLost && BiometricProxyActivity.inFront) promptAgain(pkg, newScreen = false) }, 300)
+                }
+            }
         }
         try {
-            BiometricProxyActivity.cancel()
             context.startActivity(
                 Intent(context, BiometricProxyActivity::class.java).apply {
-                    // Clear: a prompt screen left over from a lost try (one that never came up) would otherwise be brought
-                    // back instead, with that try's number — it closed itself at once, so taps on the fingerprint did nothing.
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    // No animation: the lock steps aside once this screen has drawn, and the app showed beside it while it slid in.
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                     putExtra("type", content?.currentMethod ?: LockStore.FINGERPRINT)
                     putExtra("label", labelCache[pkg] ?: pkg)
                     putExtra("pkg", pkg)
@@ -395,8 +428,10 @@ class LockOverlayManager(
             // its own as it started, which went over it. Drop this try and start once more by itself (a tap also can).
             handler.postDelayed({
                 if (!promptCovered && bioInFlight && BiometricProxyActivity.gen == gen) {
-                    endPrompt()
-                    if (!retry && added && shownFor == pkg && !floating && content?.currentMethod == LockStore.FINGERPRINT) launchBiometric(pkg, retry = true)
+                    if (!retry && added && shownFor == pkg && !floating && content?.currentMethod == LockStore.FINGERPRINT) {
+                        bioInFlight = false
+                        launchBiometric(pkg, retry = true)
+                    } else endPrompt()
                 }
             }, 1_500)
         } catch (_: Throwable) {
@@ -427,22 +462,31 @@ class LockOverlayManager(
         if (added) try { setShown(f, false); added = false } catch (_: Throwable) { forceRemove() }
     }
 
+    /** The lock had stepped aside for its prompt: put it back. */
+    private fun coverAgain() {
+        val f = frame ?: return
+        if (added || shownFor == null) return
+        try { ensureAttached(f); setShown(f, true); added = true; f.requestFocus() } catch (_: Throwable) { forceRemove() }
+    }
+
     /** The prompt closed without unlocking. [otherMethod]: the user tapped "Use another method". */
     private fun restoreAfterPrompt(otherMethod: Boolean = false) {
-        val f = frame ?: return
         // Only when the user is still in the lock flow (prompt cancelled); if they left, the engine takes over.
-        if (!added && shownFor != null && !BiometricProxyActivity.stopped) {
-            try { ensureAttached(f); setShown(f, true); added = true; f.requestFocus() } catch (_: Throwable) { forceRemove(); return }
-        } else if (!added) {
+        if (!BiometricProxyActivity.stopped) coverAgain()
+        if (!added) {
             shownFor = null // they left during the prompt: this lock is over (it comes back when the app does)
+            BiometricProxyActivity.cancel()
             return
         }
         if (otherMethod) content?.useOtherMethod()
     }
 
     fun hide() {
-        if (bioInFlight) endPrompt() // the lock is going away: its prompt goes too
+        // The lock is going away: its prompt goes too. (Only its own: the engine not in use calls this all the time.)
+        if (bioInFlight) endPrompt() else if (shownFor != null) BiometricProxyActivity.cancel()
         promptOnConfirm = false
+        promptLost = false
+        promptsByItself = 0
         stepAsideLater = false
         val f = frame
         if (added && f != null) try { setShown(f, false) } catch (_: Throwable) { forceRemove(); return }

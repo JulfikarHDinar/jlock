@@ -103,7 +103,7 @@ class LockContent(
             LockStore.FINGERPRINT -> LockBiometricView(context, colors, onTrigger = { onBiometric() })
             LockStore.PATTERN -> LockPatternView(context, colors, verify, getFails, addFail, resetFails)
             LockStore.PASSWORD -> LockPasswordView(context, colors, verify, getFails, addFail, resetFails)
-            else -> LockScreenView(context, colors, verify, getFails, addFail, resetFails, pinLength = { LockStore.pinLength(context) })
+            else -> LockScreenView(context, colors, verify, getFails, addFail, resetFails, pinLength = { LockStore.pinLength(context) }, scramble = { LockStore.scramblePin(context) })
         }
     }
 

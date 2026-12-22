@@ -59,6 +59,8 @@ class JLockAccessibilityService : AccessibilityService() {
     private class Check(val windowId: Int, val pkg: String, val locked: Boolean, val cls: CharSequence? = null, val fresh: Boolean = false)
     private var check: Check? = null
     private var checkSince = 0L
+    private var lockedAt = 0L // when the lock on screen went up
+    private val lookAgain = Runnable { onAccessibilityEvent(null) }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -79,6 +81,7 @@ class JLockAccessibilityService : AccessibilityService() {
         floaters.addAll(LockStore.floatingApps(this) - LockStore.SETTINGS) // its floating windows are pop-ups, not chat heads
         overlay = LockOverlayManager(this).also {
             it.onBack = { performGlobalAction(GLOBAL_ACTION_HOME) } // reliable escape from the lock
+            it.onPromptLost = { onAccessibilityEvent(null) } // look again: the app's new screen may already be in front
             // Stepping aside for the fingerprint prompt must not show a chat bubble or chat head of the app.
             it.canStepAside = {
                 val ws = if (watching) try { windows } catch (_: Throwable) { emptyList() } else emptyList()
@@ -91,6 +94,7 @@ class JLockAccessibilityService : AccessibilityService() {
         lookup = Handler(HandlerThread("jLockLookup").apply { start() }.looper)
         registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_PRESENT) })
         setWatching(false) // start unwatched: the fast way
+        onAccessibilityEvent(null) // a locked app may be in front already: Android connects a while after a restart
         Log.i(tag, "connected")
     }
 
@@ -137,6 +141,8 @@ class JLockAccessibilityService : AccessibilityService() {
                 val part = top?.let { isPart(it) } // null: not known (unwatched)
                 if (p != null && part == true) screenKind(p, lastScreen[p]) // looked up here, off the main thread
                 if (p != null) main.post { if (seq == mySeq) safely { onApp(p, ws, t0, age, null, part, wid) } }
+                // The only app window, and it won't say whose it is: Android hides a permission question from us.
+                else if (ws.count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION } == 1) main.post { if (seq == mySeq) safely { confirmUnderDialog() } }
             }
         } catch (t: Throwable) {
             Log.e(tag, "event error", t)
@@ -164,7 +170,10 @@ class JLockAccessibilityService : AccessibilityService() {
         if (pkg == homePackage) LockStore.onHome(this) // "lock again when I leave the app"
         // A system dialog (share sheet, permission prompt) or a Settings pop-up opened over the app in front: that app is
         // still visible behind it, so whatever lock is up stays up. The keyboard likewise.
-        if (pkg in LockStore.SYSTEM_DIALOG_APPS || windowId in popupWindows || pkg == keyboardPackage()) return
+        if (pkg in LockStore.SYSTEM_DIALOG_APPS || windowId in popupWindows || pkg == keyboardPackage()) {
+            if (pkg in LockStore.SYSTEM_DIALOG_APPS) confirmUnderDialog()
+            return
+        }
         // The app's screen in front, for the windows-changed events that don't name one.
         event?.className?.let { lastScreen[pkg] = it.toString() }
         // Its window: part of the screen, all of it, or not known (unwatched, or not listed yet: a splash screen, a
@@ -194,6 +203,13 @@ class JLockAccessibilityService : AccessibilityService() {
             // fingerprint there, as on the Usage Access side).
             if (part == false) confirm(pkg)
             else if (part == null) (event?.windowId ?: windowId).let { if (it >= 0) await(it, pkg, locked = true, cls = event?.className, fresh = fresh) }
+            return
+        }
+        // Locked a moment ago by the app's own event, but the screen it came from (Recents) is still listed on top while
+        // they change places: no reason to drop the lock. Look again when that is over.
+        if (event == null && ov.currentPackage != null && SystemClock.uptimeMillis() - lockedAt < 500) {
+            main.removeCallbacks(lookAgain)
+            main.postDelayed(lookAgain, 500)
             return
         }
         if (unwatched && !isActivity(pkg, event!!.className)) await(event.windowId, pkg, locked = false)
@@ -245,7 +261,10 @@ class JLockAccessibilityService : AccessibilityService() {
             ov.hide()
             updateWatching()
         }
-        if (was != pkg) Log.d(tag, "lock $pkg up")
+        if (was != pkg) {
+            lockedAt = SystemClock.uptimeMillis()
+            Log.d(tag, "lock $pkg up")
+        }
     }
 
     // --- the window list, on demand ---
@@ -334,6 +353,12 @@ class JLockAccessibilityService : AccessibilityService() {
         val ws = if (watching) try { windows } catch (_: Throwable) { emptyList() } else emptyList()
         if (ws.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION } &&
             ws.none { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER }) overlay?.confirmFullScreen(pkg)
+    }
+
+    /** A system dialog is over the locked app, which gets no event of its own any more: its prompt can only open from here. */
+    private fun confirmUnderDialog() {
+        val pkg = overlay?.currentPackage ?: return
+        if (screenKind(pkg, lastScreen[pkg]) == SCREEN) confirm(pkg)
     }
 
     /** Watch the list only while needed (see the class note). It stops a moment after the need ends, counted from then
@@ -511,6 +536,7 @@ class JLockAccessibilityService : AccessibilityService() {
         try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         main.removeCallbacks(pollList)
         main.removeCallbacks(stopWatching)
+        main.removeCallbacks(lookAgain)
         lookup?.looper?.quitSafely()
         lookup = null
         overlay?.release()

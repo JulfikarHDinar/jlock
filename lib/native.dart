@@ -72,7 +72,7 @@ class Native {
 
   /// Lock-screen state: the current backoff wait (ms), the stored PIN length (for keypad auto-submit),
   /// the default method to show first, and all configured methods (for the "More options" switcher).
-  static Future<({int waitMs, int pinLength, String defaultMethod, List<String> methods, bool patternVisible})>
+  static Future<({int waitMs, int pinLength, String defaultMethod, List<String> methods, bool scramblePin, bool patternVisible})>
       authState() async {
     final r = await _ch.invokeMethod<Map>('authState') ?? const {};
     return (
@@ -80,17 +80,20 @@ class Native {
       pinLength: ((r['pinLength'] as num?) ?? 0).toInt(),
       defaultMethod: (r['default'] as String?) ?? 'pin',
       methods: ((r['methods'] as List?) ?? const []).cast<String>(),
+      scramblePin: r['scramblePin'] != false,
       patternVisible: r['patternVisible'] != false,
     );
   }
 
   // --- lock-screen options ---
 
-  /// relock: 'screen_off' or 'app_exit'; patternVisible: draw the pattern path; haptics: vibrate on touch.
-  static Future<({String relock, bool patternVisible, bool haptics})> getLockPrefs() async {
+  /// relock: 'screen_off' or 'app_exit'; scramblePin: digits in a new order each time; patternVisible: draw the
+  /// pattern path; haptics: vibrate on touch.
+  static Future<({String relock, bool scramblePin, bool patternVisible, bool haptics})> getLockPrefs() async {
     final r = await _ch.invokeMethod<Map>('getLockPrefs') ?? const {};
     return (
       relock: (r['relock'] as String?) ?? 'screen_off',
+      scramblePin: r['scramblePin'] != false,
       patternVisible: r['patternVisible'] != false,
       haptics: r['haptics'] != false,
     );

@@ -2,6 +2,20 @@
 
 All notable changes to jLock are listed here. Versions follow [semantic versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- Scrambled PIN keys: the digits change places every time the lock opens, so nobody can work out your PIN from where you tap. It is on by default, on every PIN screen of jLock. To turn it off, open Settings › Scramble PIN keys.
+
+### Fixed
+- **Fingerprint prompt:** Android's prompt sometimes came late, closed again or never came, and you had to tap the fingerprint button. This happened mostly with apps that open with a splash screen, right after unlocking the phone, and when switching apps through Recents. It now opens by itself each time. In split screen you still tap the button.
+- **Split screen** (Usage Access mode): with two locked apps side by side, unlocking one with a PIN, pattern or password also opened the other.
+- **After a restart** (Usage Access mode): a locked app opened right after the phone's first unlock could stay open without a lock. In Accessibility mode, a locked app that was already open when Android started jLock stayed open too.
+- **Recents** (Usage Access mode): with the lock on screen, opening Recents and picking the same app again opened it without a lock. "As soon as I leave the app" didn't lock again on this way either.
+- A locked app that opened a second copy of the same screen, such as a chat from its notification, could lose its lock (Usage Access mode).
+- A locked app could show behind a permission question of its own.
+- The locked app no longer shows for a moment as the fingerprint prompt opens.
+
 ## [1.0.1] - 2026-11-19
 
 ### Fixed
@@ -35,5 +49,6 @@ First public release.
 - Check for updates: opens the latest release in your browser. jLock itself stays offline.
 - Works fully offline: no account, no ads, no tracking and no internet permission.
 
+[1.1.0]: https://github.com/JulfikarHDinar/jlock/releases/tag/v1.1.0
 [1.0.1]: https://github.com/JulfikarHDinar/jlock/releases/tag/v1.0.1
 [1.0.0]: https://github.com/JulfikarHDinar/jlock/releases/tag/v1.0.0

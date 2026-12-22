@@ -30,6 +30,7 @@
 ## Features
 
 - **Lock any app** with a PIN, pattern, password or fingerprint. Star the one shown first; the others are one tap away under "More options".
+- **Scrambled PIN keys:** the digits change places every time, so nobody can work out your PIN from where you tap. You can turn this off in Settings.
 - **Fast:** the lock screen is drawn by native code that is always ready, so it shows before the app does.
 - **Lock again** when the screen turns off, or as soon as you leave the app.
 - **Locks itself:** nobody can open jLock to change your locked apps without unlocking it first.
@@ -88,6 +89,7 @@ Everything stays on your phone. jLock stores your PIN, pattern and password only
 
 - **Forgot your lock?** Restart the phone in safe mode (jLock doesn't run there), then uninstall jLock from **Settings › Apps**. Your other apps and their data aren't touched.
 - **jLock is a privacy lock, not anti-theft.** Anyone who can unlock your phone can still uninstall jLock from the home screen. Lock Settings to make it harder to turn jLock off.
+- **Split screen:** tap the fingerprint button to open Android's fingerprint prompt. It doesn't open by itself there, because that would close the split.
 - **Recents** may still show a thumbnail of an app you unlocked earlier. Opening it from Recents asks for your lock again.
 - **Phone makers** like Samsung, Xiaomi and Oppo can stop background apps. If the lock ever stops, open jLock and check that **Battery** says "No restrictions".
 

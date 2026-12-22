@@ -48,6 +48,7 @@ class UsageAccessLockService : Service() {
     // keeps two apps resumed at once, so a locked app beside an unlocked one is seen too.
     private val resumed = LinkedHashMap<String, String>()
     private val paused = HashSet<String>() // keys in [resumed] that are paused but still visible
+    private val reopened = HashMap<String, Long>() // key -> when it resumed again, or a second copy of it did (event time)
     private var lastEventTs = 0L
     private var seenAtLast = 0 // events stamped [lastEventTs] applied so far (a query from that ms returns them again)
     private val homePkg by lazy { LockStore.homePackage(this) }
@@ -56,6 +57,9 @@ class UsageAccessLockService : Service() {
     private var homeOnTop = false
     private var launchedAt = 0L  // when the lock Activity was last asked for (uptime; see LockActivity.pendingFor)
     private var recheck = false  // decide() is waiting on something: run it again at the next poll
+    private var lastLocked: String? = null // the locked app found at the last look
+    private var asking: String? = null // the app whose permission question is still open (perhaps left like that)
+    private var cameUp: String? = null // the app whose screen came up last in the events just read
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -66,9 +70,10 @@ class UsageAccessLockService : Service() {
         }
     }
 
-    // Started at boot before the phone's first unlock (BootReceiver): sets up the moment it is unlocked.
-    private val unlockReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { setUp() }
+    // Started at boot before the phone's first unlock (BootReceiver): sets up the moment it is unlocked. It keeps asking
+    // (while the phone is awake), because Android's unlock broadcast comes late, with a locked app opened meanwhile.
+    private val waitForUnlock = object : Runnable {
+        override fun run() { if (unlocked()) setUp() else handler.postDelayed(this, POLL_MS) }
     }
 
     override fun onCreate() {
@@ -76,8 +81,7 @@ class UsageAccessLockService : Service() {
         try { startForeground(FG_ID, buildNotification()) } catch (_: Throwable) {}
         // The lock is drawn and the polls run on this thread: keep it ahead of a busy app that is starting up.
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) } catch (_: Throwable) {}
-        if (!unlocked()) registerReceiver(unlockReceiver, IntentFilter(Intent.ACTION_USER_UNLOCKED))
-        setUp() // also covers an unlock that came just before the receiver was in place
+        waitForUnlock.run()
     }
 
     private fun unlocked() = getSystemService(UserManager::class.java)?.isUserUnlocked != false
@@ -85,11 +89,13 @@ class UsageAccessLockService : Service() {
     private fun setUp() {
         if (ready || !unlocked()) return
         ready = true
-        try { unregisterReceiver(unlockReceiver) } catch (_: Throwable) {}
         // If the user switched to the accessibility engine, stand down.
         if (LockStore.lockEngine(this) != LockStore.ENGINE_USAGE) { stopSelf(); return }
         // Built now so the first lock costs no view-building.
-        overlay = LockOverlayManager(this, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY).also { it.attach() }
+        overlay = LockOverlayManager(this, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY).also {
+            it.onPromptLost = { dirty = true }
+            it.attach()
+        }
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -153,20 +159,40 @@ class UsageAccessLockService : Service() {
         if (top == packageName) return
         // Which locked app can be seen? A resumed one; a paused one only while a system dialog sits over it, or while
         // its lock is already up and it is on its way out (it stays covered until it has fully stopped).
-        val active = screens.filterKeys { it !in paused }.values.toSet()
+        val running = screens.filterKeys { it !in paused }.values.toSet()
+        val homeUp = top == homePkg && top in running // covers an app still running under it (see refreshOnScreen)
+        val active = if (homeUp) setOf(top) else running
         // Two apps up at once (a chat bubble, split screen, a pop-up view): a bubble's window can sit above the lock's.
         val multi = active.count { it != packageName } > 1
         val dialogInFront = top in LockStore.SYSTEM_DIALOG_APPS || popupInFront
         val shown = ov?.currentPackage
-        val pkg = onScreen.firstOrNull { p ->
+        val pkg = if (homeUp) null else onScreen.firstOrNull { p ->
             p != packageName && LockStore.isLocked(this, p) &&
                 (p in active || dialogInFront || (p == shown && top !in FULL_HIDERS))
+        } ?: listOfNotNull(
+            lastLocked.takeIf { dialogInFront },
+            asking.takeIf { isQuestion(resumed.keys.last()) && onScreen.getOrNull(1).let { it == null || it == homePkg } },
+        ).firstOrNull { LockStore.isLocked(this, it) }
+        // (Those last: an app with a permission question open came back on screen, from behind its fingerprint prompt or from
+        // Recents. Android reports only the question.)
+        lastLocked = pkg
+        if (pkg == null) {
+            // The locked app left the screen (for a lock stepped aside for its prompt, home says so).
+            if (shown != null || homeUp) ov?.hide()
+            return
         }
-        if (pkg == null) { if (shown != null) ov.hide(); return } // the locked app left the screen
         // Android hides other apps' overlays while Settings or a system dialog (share sheet, permission prompt) is on
         // screen; then the lock Activity is used instead: slower to appear (~250 ms), but nothing can hide it.
         val overlayHidden = pkg in FULL_HIDERS || top in FULL_HIDERS || dialogInFront
-        if (LockActivity.showingFor == pkg || (!overlayHidden && shown == pkg && (!multi || ov?.coversFloating == true))) return // already covering it
+        if (LockActivity.showingFor == pkg || (!overlayHidden && shown == pkg && (!multi || ov?.coversFloating == true))) { // already covering it
+            if (top == pkg) {
+                // It has the screen to itself now: split screen ended, or home has left (that comes up to half a second
+                // after an app picked in Recents opened). Its fingerprint prompt opens as on any lock.
+                if (!multi && ov?.coversFloating == true) ov.confirmFullScreen(pkg)
+                else ov?.promptAgain(pkg, newScreen = cameUp == pkg)
+            }
+            return
+        }
         // The lock Activity is on its way (it takes a few hundred ms): asking again meanwhile restarted it over and over,
         // each time opening another fingerprint prompt. Looked at again until it is up, or seems lost (then asked again).
         if (LockActivity.pendingFor == pkg && SystemClock.uptimeMillis() - launchedAt < 1_000) { recheck = true; return }
@@ -174,7 +200,13 @@ class UsageAccessLockService : Service() {
         if (keyguard.isKeyguardLocked) { ov?.hide(); return }
         // Fast path: cover it with the overlay window (raised to the top first when another app shares the screen).
         if (!overlayHidden && ov != null && Settings.canDrawOverlays(this)) {
-            ov.show(pkg, floatingWin = multi) { LockStore.markUnlocked(pkg); ov.hide() }
+            ov.show(pkg, floatingWin = multi) {
+                LockStore.markUnlocked(pkg)
+                ov.hide()
+                // Split screen: the app beside it may be locked too, and an unlock by PIN brings no event of its own.
+                dirty = true
+                try { check() } catch (_: Throwable) {}
+            }
             Log.d(tag, "lock $pkg up")
             return
         }
@@ -186,12 +218,14 @@ class UsageAccessLockService : Service() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra("pkg", pkg)
                 // Split screen (two apps resumed): the full-screen lock ends the split, so reopen the app after unlocking.
-                putExtra("reopen", multi)
+                putExtra("reopen", active.count { it != packageName && it != homePkg } > 1)
             })
         } catch (t: Throwable) {
             Log.e(tag, "launch lock failed (needs Display over other apps?)", t)
         }
     }
+
+    private fun isQuestion(key: String) = key.endsWith("GrantPermissionsActivity")
 
     private fun isPopup(key: String) = LockStore.isSettingsPopup(this, key.substringBefore('/'), key.substringAfter('/'))
 
@@ -206,10 +240,12 @@ class UsageAccessLockService : Service() {
         // find nothing until the clock caught up — no lock meanwhile. Read on from now instead.
         if (now < lastEventTs) { lastEventTs = now; seenAtLast = 0 }
         val from = lastEventTs
-        val begin = if (from == 0L) now - FIRST_QUERY_MS else from
+        // At first: what's on screen, from the last hour, but nothing from before the phone started.
+        val begin = if (from == 0L) now - minOf(FIRST_QUERY_MS, SystemClock.elapsedRealtime()) else from
         val events = try { usm.queryEvents(begin, now) } catch (_: Throwable) { null } ?: return null
         val e = UsageEvents.Event()
         var changed = false
+        cameUp = null
         var replay = seenAtLast // the events of that last millisecond come back first: already applied
         while (events.hasNextEvent()) {
             events.getNextEvent(e)
@@ -222,18 +258,38 @@ class UsageAccessLockService : Service() {
             val key = "${e.packageName}/${e.className}"
             when (e.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    resumed.remove(key); resumed[key] = e.packageName; paused.remove(key)
-                    // Home is always full screen: nothing else can be showing. Also clears any stale entry.
-                    if (e.packageName == homePkg) { resumed.keys.retainAll { it == key }; paused.clear(); LockStore.onHome(this) }
+                    if (paused.remove(key)) reopened[key] = e.timeStamp else reopened.remove(key)
+                    resumed.remove(key)
+                    if (isQuestion(key)) when (val under = resumed.values.lastOrNull()) {
+                        null, homePkg -> {} // back from Recents: the same app as before
+                        packageName -> asking = lastLocked ?: asking // jLock's fingerprint prompt was over it
+                        else -> asking = under
+                    } else if (e.packageName == asking) asking = null // answered
+                    resumed[key] = e.packageName
+                    cameUp = e.packageName
+                    // Home is always full screen: nothing else can be showing, and apps on their way out are done. One that
+                    // hasn't paused stays listed: Recents (part of home) is open over it, and picking it there again
+                    // reports nothing but home leaving.
+                    if (e.packageName == homePkg) { resumed.keys.retainAll { it == key || it !in paused }; paused.clear(); reopened.clear(); LockStore.onHome(this) }
                 }
                 UsageEvents.Event.ACTIVITY_PAUSED -> {
-                    if (resumed.containsKey(key)) paused.add(key)
+                    // With home already up it is leaving, or shrinking to a floating video: done, like at home's own event.
+                    val top = resumed.keys.lastOrNull()
+                    if (top != key && resumed[top] == homePkg && top !in paused) resumed.remove(key)
+                    else if (resumed.containsKey(key)) paused.add(key)
                     // Something is leaving the screen: the next app's "opened" event is due any moment (later
                     // when it has to start from scratch), so look more often for a while to catch it sooner.
                     fastUntil = SystemClock.uptimeMillis() + FAST_WINDOW_MS
                 }
-                UsageEvents.Event.ACTIVITY_STOPPED, ACTIVITY_DESTROYED -> { resumed.remove(key); paused.remove(key) }
-                UsageEvents.Event.DEVICE_SHUTDOWN, UsageEvents.Event.DEVICE_STARTUP -> { resumed.clear(); paused.clear() }
+                UsageEvents.Event.ACTIVITY_STOPPED, ACTIVITY_DESTROYED -> {
+                    // An app can open a second copy of the same screen (a chat, from its notification). The older copy stops
+                    // a little later, under the same name: the new one is still on screen.
+                    val since = reopened.remove(key)
+                    if (key in paused || since == null || e.timeStamp - since > OLD_COPY_MS) { resumed.remove(key); paused.remove(key) }
+                }
+                // (Not DEVICE_STARTUP: it is reported at the first unlock, after an app opened together with that unlock,
+                // and forgetting that app left it open.)
+                UsageEvents.Event.DEVICE_SHUTDOWN -> { resumed.clear(); paused.clear(); reopened.clear() }
                 // The phone's lock screen went away: the app in front shows from now on, so look again. (The unlock
                 // broadcast does too, but right after a restart it came seconds late, with a locked app on screen.)
                 UsageEvents.Event.KEYGUARD_HIDDEN -> {}
@@ -279,7 +335,7 @@ class UsageAccessLockService : Service() {
         stopPolling()
         overlay?.release()
         overlay = null
-        try { unregisterReceiver(unlockReceiver) } catch (_: Throwable) {}
+        handler.removeCallbacks(waitForUnlock)
         try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         super.onDestroy()
     }
@@ -302,6 +358,7 @@ class UsageAccessLockService : Service() {
         // System dialogs do it too: see LockStore.SYSTEM_DIALOG_APPS.
         private val FULL_HIDERS = setOf(LockStore.SETTINGS)
         private const val FIRST_QUERY_MS = 60 * 60_000L // on start, rebuild what's on screen from the last hour
+        private const val OLD_COPY_MS = 10_000L // Android stops a screen that was left within this time
         private const val ACTIVITY_DESTROYED = 24      // UsageEvents.Event.ACTIVITY_DESTROYED (not in the public SDK)
 
         /** Start the service if Usage-Access is the chosen engine (no-op otherwise). */

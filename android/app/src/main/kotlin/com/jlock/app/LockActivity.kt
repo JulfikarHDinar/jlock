@@ -91,9 +91,10 @@ class LockActivity : Activity() {
         if (prompting) return
         prompting = true
         BiometricAuth.authenticate(this, "Unlock ${labelFor(pkg)}", "Use your fingerprint", "Use another method",
-            onFailed = { LockStore.logEvent(this, LockStore.LOG_FAIL, pkg) }) { ok ->
+            onFailed = { LockStore.logEvent(this, LockStore.LOG_FAIL, pkg) }) { result ->
             prompting = false
-            if (ok == true) onUnlocked() else if (ok == null) content?.useOtherMethod()
+            if (result == BiometricAuth.Result.OK) onUnlocked()
+            else if (result == BiometricAuth.Result.OTHER_METHOD) content?.useOtherMethod()
         }
     }
 
@@ -108,7 +109,20 @@ class LockActivity : Activity() {
         super.onResume()
         showingFor = pkg
         pendingFor = null
-        if (autoPrompt) { autoPrompt = false; window.decorView.post { if (!unlocked && !isFinishing) launchBiometric() } }
+        promptIfDue()
+    }
+
+    /** Something came up over this lock, which closes its prompt, or left again: the prompt then opens again. (Recents
+     *  over it changes only this; the screen isn't paused.) */
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (isTopResumedActivity) promptIfDue() else autoPrompt = content?.currentMethod == LockStore.FINGERPRINT
+    }
+
+    private fun promptIfDue() {
+        if (!autoPrompt) return
+        autoPrompt = false
+        window.decorView.post { if (!unlocked && !isFinishing) launchBiometric() }
     }
 
     override fun onPause() {

@@ -18,6 +18,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late final AppLifecycleListener _lifecycle;
   String _relock = 'screen_off';
+  bool _scramblePin = true;
   bool _patternVisible = true;
   bool _haptics = true;
   String _version = '';
@@ -42,6 +43,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _version = version;
       _relock = prefs.relock;
+      _scramblePin = prefs.scramblePin;
       _patternVisible = prefs.patternVisible;
       _haptics = prefs.haptics;
     });
@@ -53,6 +55,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       switch (key) {
         case 'relock':
           _relock = value as String;
+        case 'scramblePin':
+          _scramblePin = value as bool;
         case 'patternVisible':
           _patternVisible = value as bool;
         case 'haptics':
@@ -129,6 +133,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SectionHeader('Lock screen'),
                 CardGroup(children: [
+                  SwitchListTile(
+                    contentPadding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                    secondary: IconChip(Icons.shuffle, active: _scramblePin),
+                    title: const Text('Scramble PIN keys'),
+                    subtitle: const Text('The digits change places every time, so nobody can read your PIN from your taps.'),
+                    value: _scramblePin,
+                    onChanged: (v) => _setPref('scramblePin', v),
+                  ),
                   SwitchListTile(
                     contentPadding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
                     secondary: IconChip(Icons.gesture, active: _patternVisible),

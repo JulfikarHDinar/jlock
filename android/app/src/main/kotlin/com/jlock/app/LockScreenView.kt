@@ -16,6 +16,7 @@ import android.view.WindowInsetsController
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.security.SecureRandom
 
 /** Colors for the lock screen (defaults = jNote Graphite; Settings mirrors the chosen palette). */
 data class LockColors(
@@ -70,6 +71,7 @@ class LockScreenView(
     private val addFail: () -> Int,
     private val resetFails: () -> Unit,
     private val pinLength: () -> Int,
+    private val scramble: () -> Boolean,
 ) : LinearLayout(context), LockFace {
 
     override var onUnlock: () -> Unit = {}
@@ -89,6 +91,12 @@ class LockScreenView(
     // Letters under the digits (declared before init so the keypad can read it while building).
     private val subs = mapOf("2" to "ABC", "3" to "DEF", "4" to "GHI", "5" to "JKL",
         "6" to "MNO", "7" to "PQRS", "8" to "TUV", "9" to "WXYZ")
+
+    // The keys are made once; showing the lock only moves them (see placeKeys).
+    private val digitKeys = List(10) { cell(it.toString()) }
+    private val blank = View(context)
+    private val backspace = cell("<")
+    private val keyRows = List(4) { LinearLayout(context).apply { orientation = HORIZONTAL } }
 
     init {
         orientation = VERTICAL
@@ -116,6 +124,7 @@ class LockScreenView(
 
         addView(spacer(0.25f))
         addView(keypad())
+        placeKeys()
         refreshDots() // show the empty PIN slots right away, also when switched to from "More options"
         addView(spacer(0.4f))
     }
@@ -124,6 +133,7 @@ class LockScreenView(
 
     override fun reset() {
         entered.setLength(0); refreshDots(); message.text = ""
+        placeKeys()
         waitUntil = 0L; handler.removeCallbacks(ticker); checking = false
     }
 
@@ -151,24 +161,22 @@ class LockScreenView(
     }
 
     // ---- keypad ----
-    private fun keypad(): View {
-        val grid = LinearLayout(context).apply {
-            orientation = VERTICAL
-            layoutParams = LayoutParams(px(300f), ViewGroup.LayoutParams.WRAP_CONTENT)
+    private fun keypad(): View = LinearLayout(context).apply {
+        orientation = VERTICAL
+        layoutParams = LayoutParams(px(300f), ViewGroup.LayoutParams.WRAP_CONTENT)
+        keyRows.forEach { addView(it) }
+    }
+
+    /** 1 to 9 and 0, or a new random order each time: where the taps land then says nothing about the PIN. */
+    private fun placeKeys() {
+        val digits = if (scramble()) digitKeys.shuffled(SecureRandom()) else digitKeys.drop(1) + digitKeys[0]
+        keyRows.forEach { it.removeAllViews() }
+        (digits.take(9) + blank + digits[9] + backspace).forEachIndexed { i, key ->
+            keyRows[i / 3].addView(key, LayoutParams(0, px(62f), 1f).apply { setMargins(px(5f), px(5f), px(5f), px(5f)) })
         }
-        val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("", "0", "<"))
-        for (r in rows) {
-            val row = LinearLayout(context).apply { orientation = HORIZONTAL }
-            for (label in r) row.addView(cell(label), LayoutParams(0, px(62f), 1f).apply {
-                setMargins(px(5f), px(5f), px(5f), px(5f))
-            })
-            grid.addView(row)
-        }
-        return grid
     }
 
     private fun cell(label: String): View {
-        if (label == "") return View(context) // ghost (reserved for the fingerprint key)
         val v: View = if (label == "<") {
             ImageView(context).apply {
                 setImageDrawable(tinted(R.drawable.ic_backspace_key, c.muted))

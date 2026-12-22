@@ -56,14 +56,14 @@
         </activity>
 
         <!-- Transparent host that shows BiometricPrompt over a locked app (the overlay/service can't
-             show it directly). Finishes the moment it has a result; kept out of Recents and history. -->
+             show it directly). Finishes when its lock goes; kept out of Recents. -->
         <activity
             android:name=".BiometricProxyActivity"
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:screenOrientation="portrait"
+            android:launchMode="singleInstance"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:taskAffinity=""
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|uiMode" />
 

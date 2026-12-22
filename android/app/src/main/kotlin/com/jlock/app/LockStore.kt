@@ -274,6 +274,8 @@ object LockStore {
     } catch (_: Throwable) { null }
 
     // --- lock-screen feel ---
+    fun scramblePin(c: Context): Boolean = prefs(c).getBoolean("scramble_pin", true)
+    fun setScramblePin(c: Context, v: Boolean) = prefs(c).edit().putBoolean("scramble_pin", v).apply()
     fun patternVisible(c: Context): Boolean = prefs(c).getBoolean("pattern_visible", true)
     fun setPatternVisible(c: Context, v: Boolean) = prefs(c).edit().putBoolean("pattern_visible", v).apply()
     fun hapticsOn(c: Context): Boolean = prefs(c).getBoolean("haptics", true)

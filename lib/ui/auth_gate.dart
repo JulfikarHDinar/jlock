@@ -23,8 +23,8 @@ enum _Phase { checking, locked, open }
 class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   _Phase _phase = _Phase.checking;
   bool _configured = false;
-  ({int waitMs, int pinLength, String defaultMethod, List<String> methods, bool patternVisible}) _gate =
-      (waitMs: 0, pinLength: 0, defaultMethod: 'pin', methods: const [], patternVisible: true);
+  ({int waitMs, int pinLength, String defaultMethod, List<String> methods, bool scramblePin, bool patternVisible}) _gate =
+      (waitMs: 0, pinLength: 0, defaultMethod: 'pin', methods: const [], scramblePin: true, patternVisible: true);
 
   @override
   void initState() {
@@ -95,6 +95,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                 initialWaitMs: _gate.waitMs,
                 defaultMethod: _gate.defaultMethod,
                 methods: _gate.methods,
+                scramblePin: _gate.scramblePin,
                 patternVisible: _gate.patternVisible,
                 onUnlocked: () => setState(() => _phase = _Phase.open),
               ),

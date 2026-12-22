@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 
@@ -20,8 +21,12 @@ class UnlockScreen extends StatefulWidget {
     required this.defaultMethod,
     required this.methods,
     required this.onUnlocked,
+    this.scramblePin = true,
     this.patternVisible = true,
   });
+
+  /// Put the PIN pad's digits in a new random order each time it comes up.
+  final bool scramblePin;
 
   /// Draw the pattern path while unlocking (off = dots and lines stay hidden).
   final bool patternVisible;
@@ -46,6 +51,7 @@ class UnlockScreen extends StatefulWidget {
 
 class _UnlockScreenState extends State<UnlockScreen> {
   late String _method = widget.defaultMethod;
+  late List<String> _digits = _digitOrder();
   String _pin = '';
   final _pwController = TextEditingController();
   String? _error;
@@ -66,7 +72,17 @@ class _UnlockScreenState extends State<UnlockScreen> {
     // Fingerprint first: open the system prompt right away (in-display sensors light up), no tap needed.
     if (_biometric) WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _bioAuth(); });
     // Back in front with the gate still up (it stays up while jLock is away): open the prompt again.
-    _lifecycle = AppLifecycleListener(onResume: () { if (mounted && _biometric) _bioAuth(); });
+    _lifecycle = AppLifecycleListener(
+      onShow: () { if (mounted) setState(() => _digits = _digitOrder()); },
+      onResume: () { if (mounted && _biometric) _bioAuth(); },
+    );
+  }
+
+  /// The PIN pad's digits, row by row: 1 to 9 and 0, or shuffled.
+  List<String> _digitOrder() {
+    final digits = [for (var i = 1; i <= 10; i++) '${i % 10}'];
+    if (widget.scramblePin) digits.shuffle(Random.secure());
+    return digits;
   }
 
   @override
@@ -298,7 +314,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
           const SizedBox(height: 12),
           _errorLine(p),
           const SizedBox(height: 14),
-          _Keypad(palette: p, enabled: !_locked && !_busy, onDigit: _onDigit, onBack: _onBack),
+          _Keypad(palette: p, digits: _digits, enabled: !_locked && !_busy, onDigit: _onDigit, onBack: _onBack),
         ],
       ],
     );
@@ -442,8 +458,15 @@ class _Dots extends StatelessWidget {
 }
 
 class _Keypad extends StatelessWidget {
-  const _Keypad({required this.palette, required this.enabled, required this.onDigit, required this.onBack});
+  const _Keypad({
+    required this.palette,
+    required this.digits,
+    required this.enabled,
+    required this.onDigit,
+    required this.onBack,
+  });
   final Palette palette;
+  final List<String> digits;
   final bool enabled;
   final ValueChanged<String> onDigit;
   final VoidCallback onBack;
@@ -504,10 +527,10 @@ class _Keypad extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          row(const ['1', '2', '3']),
-          row(const ['4', '5', '6']),
-          row(const ['7', '8', '9']),
-          row(const ['', '0', '<']),
+          row(digits.sublist(0, 3)),
+          row(digits.sublist(3, 6)),
+          row(digits.sublist(6, 9)),
+          row(['', digits[9], '<']),
         ],
       ),
     );

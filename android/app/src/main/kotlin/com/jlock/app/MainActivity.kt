@@ -73,9 +73,9 @@ class MainActivity : FlutterActivity() {
                     // System fingerprint prompt over the Flutter UI (this Activity): the biometric gate and
                     // the setup confirm. null = "Use another method": the user's own PIN/pattern, not the device's.
                     BiometricAuth.authenticate(this, "Unlock jLock", "Use your fingerprint", "Use another method",
-                        onFailed = { LockStore.logEvent(this, LockStore.LOG_FAIL, packageName) }) { ok ->
-                        if (ok == true) LockStore.recordSuccess(this)
-                        result.success(ok)
+                        onFailed = { LockStore.logEvent(this, LockStore.LOG_FAIL, packageName) }) { r ->
+                        if (r == BiometricAuth.Result.OK) LockStore.recordSuccess(this)
+                        result.success(if (r == BiometricAuth.Result.OTHER_METHOD) null else r == BiometricAuth.Result.OK)
                     }
                 }
                 "verifyCredential" -> {
@@ -97,6 +97,7 @@ class MainActivity : FlutterActivity() {
                         "pinLength" to LockStore.pinLength(this),
                         "default" to LockStore.defaultMethod(this),
                         "methods" to LockStore.enabledMethods(this),
+                        "scramblePin" to LockStore.scramblePin(this),
                         "patternVisible" to LockStore.patternVisible(this),
                     )
                 )
@@ -104,6 +105,7 @@ class MainActivity : FlutterActivity() {
                 "getLockPrefs" -> result.success(
                     mapOf(
                         "relock" to LockStore.relockMode(this),
+                        "scramblePin" to LockStore.scramblePin(this),
                         "patternVisible" to LockStore.patternVisible(this),
                         "haptics" to LockStore.hapticsOn(this),
                     )
@@ -111,6 +113,7 @@ class MainActivity : FlutterActivity() {
                 "setLockPref" -> {
                     when (call.argument<String>("key")) {
                         "relock" -> LockStore.setRelockMode(this, call.argument<String>("value") ?: LockStore.RELOCK_SCREEN_OFF)
+                        "scramblePin" -> LockStore.setScramblePin(this, call.argument<Boolean>("value") ?: true)
                         "patternVisible" -> LockStore.setPatternVisible(this, call.argument<Boolean>("value") ?: true)
                         "haptics" -> LockStore.setHapticsOn(this, call.argument<Boolean>("value") ?: true)
                     }
